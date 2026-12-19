@@ -308,7 +308,7 @@ async function findAndShow(rawLines, run, fromPhoto) {
 
   const all = rankAlbums([...fromSpotify, ...found], lines);
   const floor = Math.max(0.2, (all[0]?.match.score || 0) * 0.35); // drop long shots next to a strong match
-  const ranked = all.filter((a) => a.match.score >= floor).slice(0, 5);
+  const ranked = all.filter((a) => a.match.score >= floor).slice(0, 6);
   const sureness = verdict(ranked);
   if (!ranked.length) {
     setStatus(`${fromPhoto ? `Read “${text}” but found` : 'Found'} no album to match. Fix the text below and search again.`, true);

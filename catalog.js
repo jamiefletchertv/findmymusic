@@ -39,12 +39,21 @@ export async function searchDeezer(getJson, phrase, limit = 15) {
   }));
 }
 
+// Artists whose name resembles a phrase, with how many followers each has.
+export async function searchArtists(getJson, phrase, limit = 5) {
+  const data = await getJson(`${DEEZER}/search/artist?limit=${limit}&q=${encodeURIComponent(phrase)}`);
+  return (data.data || []).filter((a) => a.name).map((a) => ({ id: a.id, name: a.name, fans: a.nb_fan || 0 }));
+}
+
 // Everything an artist has released: lets a misread title be matched once the artist is known.
-export async function artistAlbums(getJson, artistId, artist) {
-  const data = await getJson(`${DEEZER}/artist/${artistId}/albums?limit=100`);
+export async function artistAlbums(getJson, artist) {
+  const data = await getJson(`${DEEZER}/artist/${artist.id}/albums?limit=100`);
   return (data.data || []).filter((a) => a.title).map((a) => ({
     rank: 10,
-    artist,
+    artistId: artist.id,
+    artist: artist.name,
+    artistFans: artist.fans,
+    fans: a.fans || 0,
     title: a.title,
     year: (a.release_date || '').slice(0, 4),
     type: a.record_type === 'album' ? 'Album' : (a.record_type || '').toUpperCase(),
@@ -78,23 +87,29 @@ const within = (ms, promise) => Promise.race([promise, new Promise((resolve) => 
 export async function findCandidates(getJson, lines) {
   const settle = async (searches) => (await Promise.allSettled(searches))
     .flatMap((s) => (s.status === 'fulfilled' ? s.value : []));
-  const found = await settle([
-    ...searchPhrases(lines).map((phrase) => searchDeezer(getJson, phrase)),
-    within(2500, searchMusicBrainz(getJson, fuzzyQuery(lines))),
+  const phrases = searchPhrases(lines);
+  const [found, artistsFound] = await Promise.all([
+    settle([
+      ...phrases.map((phrase) => searchDeezer(getJson, phrase)),
+      within(2500, searchMusicBrainz(getJson, fuzzyQuery(lines))),
+    ]),
+    settle(phrases.slice(1).map((phrase) => searchArtists(getJson, phrase))),
   ]);
 
   // When an artist's name is clearly on the cover, bring in all their albums: the title may
-  // have been misread too badly for a search to find it.
+  // have been misread too badly for a search to find it, or not be printed at all.
   const artists = new Map();
   for (const album of found) {
-    if (album.artistId && !artists.has(album.artistId)) artists.set(album.artistId, album.artist);
+    if (album.artistId && !artists.has(album.artistId)) artists.set(album.artistId, { id: album.artistId, name: album.artist, fans: 0 });
   }
-  const named = [...artists]
-    .map(([id, name]) => ({ id, name, share: nameCoverage(name, lines) }))
+  for (const artist of artistsFound) artists.set(artist.id, artist);
+  const named = [...artists.values()]
+    .map((a) => ({ ...a, share: nameCoverage(a.name, lines) }))
     .filter((a) => a.share >= 0.8)
-    .sort((a, b) => b.share - a.share)
-    .slice(0, 2);
-  const more = await settle(named.map((a) => artistAlbums(getJson, a.id, a.name)));
+    .sort((a, b) => (b.share + Math.log10(1 + b.fans) / 60) - (a.share + Math.log10(1 + a.fans) / 60))
+    .slice(0, 3);
+  const more = await settle(named.map((a) => artistAlbums(getJson, a)));
+  for (const album of found) album.artistFans = artists.get(album.artistId)?.fans || 0;
   return [...found, ...more];
 }
 

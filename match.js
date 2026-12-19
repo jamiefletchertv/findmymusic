@@ -45,7 +45,7 @@ export function albumKey(artist, title) {
 }
 
 // Letter shapes a text reader commonly confuses, folded to one form on both sides before comparing.
-const fold = (word) => word.replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/0/g, 'o').replace(/[1i]/g, 'l');
+const fold = (word) => word.replace(/rn/g, 'm').replace(/vv/g, 'w').replace(/[0c]/g, 'o').replace(/[1i]/g, 'l');
 
 const isMinor = (word) => MINOR_WORDS.has(word);
 
@@ -132,7 +132,7 @@ function coverage(name, read, used) {
   const words = tokens(name).map(fold);
   if (!words.length) return 0;
   const whole = locate(words.filter((w, i) => !(i === 0 && (w === 'the' || w === 'a'))).join(''), read, used);
-  if (whole && whole.similarity >= 0.85) {
+  if (whole && whole.similarity >= 0.8) {
     claim(whole, used);
     return whole.similarity;
   }
@@ -186,19 +186,23 @@ export function scoreAlbum(album, lines, read = readText(lines)) {
     const explained = explainedShare(read, used);
 
     // Best case: artist and title are both on the cover, and together account for most of the text.
-    // A self-titled album only convinces when there is little other text.
-    let score = selfTitled ? artist * explained : artist * titleScore * (0.45 + 0.55 * explained);
-    // Half a match (the artist was misread, or only the title is printed) is still worth offering.
+    const both = selfTitled ? 0 : artist * titleScore * (0.45 + 0.55 * explained);
+    let score = both;
+    // Half a match (one name only, or the other was misread) is worth offering, never certain.
     const titleLetters = normalise(title).replace(/ /g, '').length;
-    if (!selfTitled) score = Math.max(score, 0.4 * titleScore * (titleLetters >= 6 ? 1 : 0.5) * (titleScore >= 0.8 ? 1 : 0.5));
+    if (selfTitled) score = 0.55 * artist * (0.5 + 0.5 * explained) * (artist >= 0.8 ? 1 : 0.5);
+    else score = Math.max(score, 0.4 * titleScore * (titleLetters >= 6 ? 1 : 0.5) * (titleScore >= 0.8 ? 1 : 0.5));
     score = Math.max(score, 0.3 * artist * (artist >= 0.8 ? 1 : 0.5));
-    if (score > best.score) best = { score, artist, title: titleScore, explained };
+    if (score > best.score) best = { score, artist, title: titleScore, explained, half: score > both };
     if (selfTitled) break;
   }
 
   if (best.score > 0) {
     if (album.type === 'Album') best.score += 0.02;
     best.score += 0.02 / (1 + (album.rank || 0)); // catalogues list the best-known albums first
+    // Between equal matches the well-known artist and album is the likelier one to be on a shelf.
+    best.score += 0.06 * Math.min(1, Math.log10(1 + (album.artistFans || 0)) / 6);
+    best.score += 0.04 * Math.min(1, Math.log10(1 + (album.fans || 0)) / 5);
   }
   return best;
 }
@@ -215,6 +219,7 @@ export function rankAlbums(albums, lines) {
     }
     for (const field of ['appleUrl', 'spotifyUrl', 'image', 'year', 'groupId', 'type']) seen[field] ||= album[field];
     seen.rank = Math.min(seen.rank ?? 99, album.rank ?? 99);
+    for (const field of ['fans', 'artistFans']) seen[field] = Math.max(seen[field] || 0, album[field] || 0);
     if (album.title.length < seen.title.length) seen.title = album.title; // prefer the plain edition's name
   }
   const read = readText(lines);
@@ -228,7 +233,7 @@ export function verdict(ranked) {
   const [best, second] = ranked;
   if (!best || best.match.score < 0.3) return 'unsure';
   const lead = best.match.score - (second?.match.score || 0);
-  if (best.match.score >= 0.62 && lead >= 0.08) return 'sure';
+  if (best.match.score >= 0.62 && lead >= 0.08 && !best.match.half) return 'sure';
   return best.match.score >= 0.45 ? 'likely' : 'unsure';
 }
 
