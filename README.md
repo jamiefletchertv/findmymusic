@@ -7,8 +7,8 @@ A static site with no build step, served by GitHub Pages.
 ## How it identifies an album
 
 1. **Barcode**: if one is in the photo it is read on the device and looked up in MusicBrainz and Deezer.
-2. **Picture recognition** (the main route): with an Anthropic API key saved, the photo is sent to Claude Haiku, which recognises the cover itself, with or without text. The app asks for the key on first open; it stays in your browser's local storage and photos go only to Anthropic.
-3. **Cover text** (fallback, no key needed): a small text reader (PP-OCRv5 mobile, about 21 MB, bundled with the site and run in the browser) reads the lettering on the cover. It is also used when Claude cannot be reached or does not recognise the cover.
+2. **Picture recognition** (the main route): the photo is sent to a vision model that recognises the cover itself, with or without text. Google Gemini is the free option (a key from aistudio.google.com/apikey, no card, daily allowance); Anthropic's Claude Haiku is a paid alternative. The app asks for a key on first open; keys stay in your browser's local storage and photos go only to the chosen service.
+3. **Cover text** (fallback, no key needed): a small text reader (PP-OCRv5 mobile, about 21 MB, bundled with the site and run in the browser) reads the lettering on the cover. It is also used when the vision service cannot be reached, has run out of allowance, or does not recognise the cover.
 4. **Matching**: the artist and title (or the text read) are searched in Deezer's catalogue (and MusicBrainz when it answers). When an artist's name is recognised, all of that artist's albums are considered too. A confident match is shown as the answer; otherwise the closest few are listed to tap.
 
 The Apple Music button opens the album itself when Apple's search finds it. The Spotify button opens the album itself when MusicBrainz knows its Spotify address, or when Spotify is connected in Settings (create an app at developer.spotify.com/dashboard, add the site address as its redirect URI, paste the client ID); otherwise it opens a Spotify album search.
@@ -22,7 +22,7 @@ Measured on 96 covers across genres and decades, each turned into a simulated sh
 | Right first time | 57 of 96 | 92 of 96 |
 | Covers with no readable text (16) | 0 | 14 |
 
-The Haiku figure comes from showing the same photos to the model outside the app; the app's own request path was tested only against a stand-in for Anthropic's service. The covers are well-known albums, so obscure releases will do worse.
+Gemini's accuracy has not been measured. The Haiku figure comes from showing the same photos to the model outside the app; the app's own request path was tested only against a stand-in for Anthropic's service. The covers are well-known albums, so obscure releases will do worse.
 
 ## Third-party code and models
 

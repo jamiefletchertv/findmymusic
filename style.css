@@ -195,3 +195,5 @@ code { overflow-wrap: anywhere; color: var(--text); }
 .setup h2 { margin: 0 0 8px; font-size: 1.1rem; }
 .setup p { margin: 0 0 10px; }
 .setup .linkish { margin-top: 4px; }
+.setup .steps { margin: 0 0 10px; padding-left: 20px; }
+.setup .steps li { margin-bottom: 4px; }

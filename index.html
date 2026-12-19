@@ -7,7 +7,7 @@
   <title>Find My Music</title>
   <meta name="description" content="Photograph a CD or vinyl record and open it on Spotify or Apple Music.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2314110f'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23554' stroke-width='1'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23e8a33d'/%3E%3Ccircle cx='16' cy='16' r='1.2' fill='%2314110f'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <main>
@@ -20,18 +20,21 @@
     </header>
 
     <section id="setup" class="setup" aria-label="Set up picture recognition" hidden>
-      <h2>Turn on picture recognition</h2>
+      <h2>Turn on picture recognition (free)</h2>
       <p>
-        Claude looks at your photo and recognises the cover itself, even with no name printed on it.
-        In testing it named 92 of 96 covers, against 57 for the built-in text reader.
+        A vision model looks at your photo and recognises the cover itself, even with no name printed on it.
+        Google's Gemini does this free of charge, within a daily allowance.
       </p>
+      <ol class="steps">
+        <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> and sign in with a Google account.</li>
+        <li>Tap "Create API key" and copy it. No card is needed.</li>
+        <li>Paste it below.</li>
+      </ol>
       <p class="muted">
-        It needs your own Anthropic API key, and Anthropic charges a small amount per photo. Get a key at
-        <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.
-        It is stored only in this browser, and photos go only to Anthropic.
+        The key is stored only in this browser, and photos go only to Google. An Anthropic (Claude) key also works here; that one is paid.
       </p>
       <div class="search-row">
-        <input id="setupKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" aria-label="Anthropic API key">
+        <input id="setupKey" type="password" placeholder="Paste the key here" autocomplete="off" spellcheck="false" aria-label="API key">
         <button id="setupSave" type="button">Turn on</button>
       </div>
       <p class="muted" id="setupState"></p>
@@ -88,23 +91,36 @@
       </div>
 
       <div class="field">
-        <label for="apiKey">Picture recognition (Claude API key)</label>
+        <label for="geminiKey">Picture recognition, free (Google Gemini API key)</label>
         <div class="search-row">
-          <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
+          <input id="geminiKey" type="password" placeholder="Paste the key here" autocomplete="off" spellcheck="false">
+          <button id="saveGemini" type="button">Save</button>
+        </div>
+        <p class="muted" id="geminiState"></p>
+        <p class="muted">
+          With a key, each photo is sent to Google's Gemini, which recognises the cover itself. Free within a daily allowance; get a key at
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+          Without any key, the built-in text reader is used, which only works when the artist and title are clearly printed.
+        </p>
+      </div>
+
+      <div class="field">
+        <label for="apiKey">Picture recognition, paid (Anthropic Claude API key)</label>
+        <div class="search-row">
+          <input id="apiKey" type="password" placeholder="Paste the key here" autocomplete="off" spellcheck="false">
           <button id="saveKey" type="button">Save</button>
         </div>
         <p class="muted" id="keyState"></p>
         <p class="muted">
-          With a key, each photo is sent to Anthropic's Claude, which recognises the cover itself. Without one, the
-          built-in text reader is used, which only works when the artist and title are clearly printed.
-          The key is stored only in this browser. Get one at
+          An alternative to Gemini, used first when saved. Anthropic charges a small amount per photo. Get a key at
           <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.
+          Keys are stored only in this browser.
         </p>
       </div>
     </details>
     <p class="muted version" id="version"></p>
   </main>
 
-  <script type="module" src="app.js?v=7"></script>
+  <script type="module" src="app.js?v=8"></script>
 </body>
 </html>

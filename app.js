@@ -2,8 +2,15 @@ import { plainTitle, rankAlbums, usefulLines, verdict } from './match.js';
 import { appleLink, findCandidates, lookupBarcode, streamingLinks } from './catalog.js';
 import * as spotify from './spotify.js';
 
-const VERSION = 7;
+const VERSION = 8;
 const CLAUDE_MODEL = 'claude-haiku-5-5';
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_MODEL = 'gemini-flash-latest';
+const COVER_PROMPT = 'This photo shows a music release: a CD, vinyl record or cassette. It may be the front cover, '
+  + 'back cover, spine or disc label. Identify the release from the artwork and any visible text. '
+  + 'Reply with only a JSON object, no other text: '
+  + '{"artist": string, "album": string, "confidence": "high" | "medium" | "low"}. '
+  + 'Use empty strings for artist and album if you cannot tell.';
 const MAX_IMAGE_SIDE = 1600;
 
 const COUNTRIES = {
@@ -16,7 +23,8 @@ const $ = (id) => document.getElementById(id);
 const els = {
   preview: $('preview'), hint: $('stageHint'), cameraInput: $('cameraInput'), fileInput: $('fileInput'),
   status: $('status'), form: $('searchForm'), query: $('query'), results: $('results'),
-  apiKey: $('apiKey'), saveKey: $('saveKey'), keyState: $('keyState'), country: $('country'),
+  apiKey: $('apiKey'), saveKey: $('saveKey'), keyState: $('keyState'),
+  geminiKey: $('geminiKey'), saveGemini: $('saveGemini'), geminiState: $('geminiState'), country: $('country'),
   settings: $('settings'), version: $('version'),
   setup: $('setup'), setupKey: $('setupKey'), setupSave: $('setupSave'), setupSkip: $('setupSkip'), setupState: $('setupState'),
   spotifyId: $('spotifyId'), spotifyConnect: $('spotifyConnect'), spotifyDisconnect: $('spotifyDisconnect'),
@@ -143,9 +151,9 @@ async function identify(canvas) {
 
   try {
     setStatus('Looking at the photo…');
-    const key = store.get('claudeKey');
+    const service = recogniser();
     // Start reading the text straight away; the barcode check runs alongside it.
-    const reading = key ? null : readCoverText(canvas);
+    const reading = service ? null : readCoverText(canvas);
     reading?.catch(() => {});
 
     const barcode = await readBarcode(canvas, dataUrl);
@@ -162,19 +170,19 @@ async function identify(canvas) {
 
     let lines = [];
     let note = '';
-    if (key) {
-      setStatus('Asking Claude to recognise the cover…');
+    if (service) {
+      setStatus(`Asking ${service.name} to recognise the cover…`);
       try {
-        const guess = await askClaude(dataUrl.split(',')[1], key);
+        const guess = await service.ask(dataUrl.split(',')[1]);
         lines = [guess.artist, guess.album].filter(Boolean).map((text) => ({ text }));
-        if (!lines.length) note = 'Claude did not recognise this cover, so the text on it was read instead.';
+        if (!lines.length) note = `${service.name} did not recognise this cover, so the text on it was read instead.`;
       } catch (err) {
         note = `${err.message} The text on the cover was read instead.`;
       }
       if (run !== currentRun) return;
       if (!lines.length) setStatus('Reading the text on the cover…');
     }
-    // No key, or Claude could not help: read the text on the cover.
+    // No key, or the service could not help: read the text on the cover.
     if (!lines.length) lines = await (reading || readCoverText(canvas));
     if (run !== currentRun) return;
     await findAndShow(lines, run, true);
@@ -204,6 +212,68 @@ async function readBarcode(canvas, dataUrl) {
   }
 }
 
+// The picture-recognition service to use: Claude when its key is saved, else Gemini, else none.
+function recogniser() {
+  const claude = store.get('claudeKey');
+  if (claude) return { name: 'Claude', ask: (image) => askClaude(image, claude) };
+  const gemini = store.get('geminiKey');
+  if (gemini) return { name: 'Gemini', ask: (image) => askGemini(image, gemini) };
+  return null;
+}
+
+function parseGuess(text) {
+  const match = (text || '').match(/\{[\s\S]*\}/);
+  if (!match) return {};
+  try { return JSON.parse(match[0]); } catch { return {}; }
+}
+
+async function geminiCall(model, base64, key) {
+  return fetch(`${GEMINI}/models/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify({
+      contents: [{ parts: [{ inline_data: { mime_type: 'image/jpeg', data: base64 } }, { text: COVER_PROMPT }] }],
+      generationConfig: { responseMimeType: 'application/json' },
+    }),
+  });
+}
+
+// Google renames its models often: when the usual one is gone, ask which fast image-reading model exists.
+async function currentGeminiModel(key) {
+  const res = await fetch(`${GEMINI}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
+  const models = ((await res.json().catch(() => ({}))).models || [])
+    .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map((m) => m.name.replace('models/', ''))
+    .filter((name) => /^gemini-.*flash/.test(name) && !/image|tts|audio|live|embedding/.test(name));
+  return models.find((name) => !/lite|preview|exp/.test(name)) || models[0] || '';
+}
+
+async function askGemini(base64, key) {
+  let res;
+  try {
+    let model = store.get('geminiModel') || GEMINI_MODEL;
+    res = await geminiCall(model, base64, key);
+    if (res.status === 404) {
+      model = await currentGeminiModel(key);
+      if (!model) throw new Error('none');
+      store.set('geminiModel', model);
+      res = await geminiCall(model, base64, key);
+    }
+  } catch {
+    throw new Error('Could not reach Gemini.');
+  }
+
+  const body = await res.json().catch(() => ({}));
+  const reason = body.error?.message || '';
+  if (res.status === 429) throw new Error('The free Gemini allowance is used up for now.');
+  if (res.status === 401 || res.status === 403 || /API key/i.test(reason)) {
+    throw new Error('Gemini rejected the API key; check it in Settings.');
+  }
+  if (!res.ok) throw new Error(reason || `Gemini returned an error (${res.status}).`);
+  const text = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  return parseGuess(text);
+}
+
 async function askClaude(base64, key) {
   let res;
   try {
@@ -225,11 +295,7 @@ async function askClaude(base64, key) {
             { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: base64 } },
             {
               type: 'text',
-              text: 'This photo shows a music release: a CD, vinyl record or cassette. It may be the front cover, '
-                + 'back cover, spine or disc label. Identify the release from the artwork and any visible text. '
-                + 'Reply with only a JSON object, no other text: '
-                + '{"artist": string, "album": string, "confidence": "high" | "medium" | "low"}. '
-                + 'Use empty strings for artist and album if you cannot tell.',
+              text: COVER_PROMPT,
             },
           ],
         }],
@@ -245,10 +311,7 @@ async function askClaude(base64, key) {
   if (!res.ok) throw new Error(body.error?.message || `Claude returned an error (${res.status}).`);
   if (body.stop_reason === 'refusal') throw new Error('Claude declined to look at that photo.');
 
-  const text = (body.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return {};
-  try { return JSON.parse(match[0]); } catch { return {}; }
+  return parseGuess((body.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''));
 }
 
 // The on-device text reader, in a worker so the page stays responsive.
@@ -441,13 +504,19 @@ async function typedSearch(event) {
 
 function showKeyState() {
   const key = store.get('claudeKey');
+  const gemini = store.get('geminiKey');
   els.keyState.textContent = key
     ? `Key saved (ends …${key.slice(-4)}). Photos are sent to Claude to recognise the cover.`
-    : 'No key saved. The name is read off the cover on this device.';
-  els.apiKey.value = '';
-  els.apiKey.placeholder = key ? 'Paste a new key to replace, or leave empty and Save to remove' : 'sk-ant-…';
-  els.setup.hidden = Boolean(key || store.get('skipKey'));
-  els.hint.textContent = key
+    : 'No key saved.';
+  els.geminiState.textContent = gemini
+    ? `Key saved (ends …${gemini.slice(-4)}). ${key ? 'Claude is used first while its key is saved.' : 'Photos are sent to Gemini to recognise the cover.'}`
+    : 'No key saved.';
+  for (const [input, saved] of [[els.apiKey, key], [els.geminiKey, gemini]]) {
+    input.value = '';
+    input.placeholder = saved ? 'Paste a new key to replace, or leave empty and Save to remove' : 'Paste the key here';
+  }
+  els.setup.hidden = Boolean(key || gemini || store.get('skipKey'));
+  els.hint.textContent = key || gemini
     ? 'Photograph the front cover, or the barcode on the back.'
     : 'Photograph the front cover so the artist and title are readable, or the barcode on the back.';
 }
@@ -483,13 +552,19 @@ els.saveKey.addEventListener('click', () => {
   store.set('claudeKey', els.apiKey.value.trim());
   showKeyState();
 });
+els.saveGemini.addEventListener('click', () => {
+  store.set('geminiKey', els.geminiKey.value.trim());
+  store.set('geminiModel', '');
+  showKeyState();
+});
 els.setupSave.addEventListener('click', () => {
   const key = els.setupKey.value.trim();
-  if (!key.startsWith('sk-ant-')) {
-    els.setupState.textContent = 'That does not look like an Anthropic key: they start with "sk-ant-".';
+  if (key.length < 20 || /\s/.test(key)) {
+    els.setupState.textContent = 'That does not look like an API key. Copy the whole key and paste it here.';
     return;
   }
-  store.set('claudeKey', key);
+  // An Anthropic key is recognisable; anything else is taken as a Gemini key.
+  store.set(key.startsWith('sk-ant-') ? 'claudeKey' : 'geminiKey', key);
   els.setupKey.value = '';
   showKeyState();
   setStatus('Picture recognition is on. Take a photo of a cover.');
@@ -522,4 +597,4 @@ spotify.finishLogin().then((outcome) => {
 });
 
 // Fetch the text reader now when it is the chosen route, so the first photo does not wait for it.
-if (!store.get('claudeKey') && store.get('skipKey')) warmReader();
+if (!recogniser() && store.get('skipKey')) warmReader();
