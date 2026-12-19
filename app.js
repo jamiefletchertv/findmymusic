@@ -1,9 +1,10 @@
-'use strict';
+import { plainTitle, rankAlbums, usefulLines, verdict } from './match.js';
+import { appleLink, findCandidates, lookupBarcode, streamingLinks } from './catalog.js';
+import * as spotify from './spotify.js';
 
+const VERSION = 6;
 const CLAUDE_MODEL = 'claude-haiku-5-5';
-const MAX_IMAGE_SIDE = 1568;
-const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
-const READER_SIZE_MB = 275;
+const MAX_IMAGE_SIDE = 1600;
 
 const COUNTRIES = {
   GB: 'United Kingdom', US: 'United States', IE: 'Ireland', CA: 'Canada', AU: 'Australia',
@@ -13,11 +14,10 @@ const COUNTRIES = {
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  video: $('video'), preview: $('preview'), hint: $('stageHint'),
-  cameraBtn: $('cameraBtn'), shutterBtn: $('shutterBtn'), fileInput: $('fileInput'),
+  preview: $('preview'), hint: $('stageHint'), cameraInput: $('cameraInput'), fileInput: $('fileInput'),
   status: $('status'), form: $('searchForm'), query: $('query'), results: $('results'),
   apiKey: $('apiKey'), saveKey: $('saveKey'), keyState: $('keyState'), country: $('country'),
-  settings: $('settings'), keyHint: $('keyHint'),
+  settings: $('settings'), version: $('version'),
   spotifyId: $('spotifyId'), spotifyConnect: $('spotifyConnect'), spotifyDisconnect: $('spotifyDisconnect'),
   spotifyState: $('spotifyState'), redirectUri: $('redirectUri'),
 };
@@ -29,8 +29,7 @@ const store = {
   },
 };
 
-let stream = null;
-let searchRun = 0;
+let currentRun = 0; // the latest scan or search; older ones stop updating the page
 
 /* ---------- small helpers ---------- */
 
@@ -41,8 +40,16 @@ function setStatus(text, isError = false) {
 
 function setBusy(busy) {
   document.body.classList.toggle('busy', busy);
-  els.cameraBtn.disabled = busy;
-  els.shutterBtn.disabled = busy;
+}
+
+const country = () => els.country.value || 'GB';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
 }
 
 const scripts = {};
@@ -51,15 +58,17 @@ function loadScript(url) {
     const s = document.createElement('script');
     s.src = url;
     s.onload = resolve;
-    s.onerror = () => { delete scripts[url]; reject(new Error('Could not load ' + url)); };
+    s.onerror = () => { delete scripts[url]; reject(new Error(`Could not load ${url}`)); };
     document.head.append(s);
   });
   return scripts[url];
 }
 
+/* ---------- network ---------- */
+
 function jsonp(url) {
   return new Promise((resolve, reject) => {
-    const name = '__fmm' + Math.random().toString(36).slice(2);
+    const name = `__fmm${Math.random().toString(36).slice(2)}`;
     const s = document.createElement('script');
     const done = (fn, value) => {
       clearTimeout(timer);
@@ -67,69 +76,51 @@ function jsonp(url) {
       s.remove();
       fn(value);
     };
-    const timer = setTimeout(() => done(reject, new Error('Search timed out')), 12000);
+    const timer = setTimeout(() => done(reject, new Error('Timed out')), 8000);
     window[name] = (data) => done(resolve, data);
-    s.onerror = () => done(reject, new Error('Search failed'));
-    s.src = url + '&callback=' + name;
+    s.onerror = () => done(reject, new Error('Request failed'));
+    s.src = `${url}&callback=${name}`;
     document.head.append(s);
   });
 }
 
-function country() {
-  return els.country.value || 'GB';
+async function fetchJson(url, timeout = 8000) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// How each catalogue is reached from a browser.
+async function getJson(url) {
+  const { host } = new URL(url);
+  if (host === 'api.deezer.com') return jsonp(`${url}&output=jsonp`);
+  if (host === 'itunes.apple.com') return fetchJson(url).catch(() => jsonp(url));
+  // MusicBrainz is often busy for a moment: try a few times.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetchJson(url, 6000);
+    } catch (err) {
+      if (attempt === 5) throw err;
+      await sleep(1500);
+    }
+  }
 }
 
 /* ---------- capture ---------- */
-
-async function startCamera() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } },
-      audio: false,
-    });
-  } catch {
-    setStatus('Camera not available. Choose a photo instead.', true);
-    return;
-  }
-  els.video.srcObject = stream;
-  await els.video.play();
-  els.video.hidden = false;
-  els.preview.hidden = true;
-  els.hint.hidden = true;
-  els.cameraBtn.hidden = true;
-  els.shutterBtn.hidden = false;
-  setStatus('Fill the square with the cover or barcode, then take the photo.');
-}
-
-function stopCamera() {
-  stream?.getTracks().forEach((t) => t.stop());
-  stream = null;
-  els.video.srcObject = null;
-  els.video.hidden = true;
-  els.shutterBtn.hidden = true;
-  els.cameraBtn.hidden = false;
-}
 
 function toCanvas(source, width, height) {
   const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(width, height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
-  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  canvas.getContext('2d', { willReadFrequently: true }).drawImage(source, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 
-function takePhoto() {
-  const canvas = toCanvas(els.video, els.video.videoWidth, els.video.videoHeight);
-  stopCamera();
-  identify(canvas);
-}
-
-async function fileChosen() {
-  const file = els.fileInput.files[0];
-  els.fileInput.value = '';
+async function photoChosen(event) {
+  const file = event.target.files[0];
+  event.target.value = '';
   if (!file) return;
-  stopCamera();
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     identify(toCanvas(bitmap, bitmap.width, bitmap.height));
@@ -141,6 +132,7 @@ async function fileChosen() {
 /* ---------- identification ---------- */
 
 async function identify(canvas) {
+  const run = ++currentRun;
   const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
   els.preview.src = dataUrl;
   els.preview.hidden = false;
@@ -149,73 +141,54 @@ async function identify(canvas) {
   setBusy(true);
 
   try {
-    setStatus('Looking for a barcode…');
+    setStatus('Looking at the photo…');
     const key = store.get('claudeKey');
-    const barcode = await readBarcode(canvas, dataUrl, !key);
+    // Start reading the text straight away; the barcode check runs alongside it.
+    const reading = key ? null : readCoverText(canvas);
+    reading?.catch(() => {});
+
+    const barcode = await readBarcode(canvas, dataUrl);
     if (barcode) {
-      const release = await lookupBarcode(barcode);
-      if (release) return await runSearch(release, `Barcode ${barcode}`);
+      setStatus(`Barcode ${barcode}: looking it up…`);
+      const album = await lookupBarcode(getJson, barcode).catch(() => null);
+      if (run !== currentRun) return;
+      if (album) {
+        setStatus(`Found from barcode ${barcode}.`);
+        showAlbum(album, []);
+        return;
+      }
     }
 
+    let lines;
     if (key) {
       setStatus('Asking Claude to recognise the cover…');
       const guess = await askClaude(dataUrl.split(',')[1], key);
-      const query = [guess.artist, guess.album].filter(Boolean).join(' ').trim();
-      if (!query) {
-        setStatus('Could not recognise that one. Try another angle, or type it below.', true);
-        return;
-      }
-      const sure = guess.confidence === 'low' ? 'Best guess' : 'Recognised';
-      return await runSearch(query, sure);
+      lines = [guess.artist, guess.album].filter(Boolean).map((text) => ({ text }));
+    } else {
+      lines = await reading;
     }
-
-    setStatus('Getting the text reader ready…');
-    const lines = await readCoverText(canvas);
-    if (!lines.length) {
-      setStatus('Could not read any text on that cover. Add a Claude API key in Settings to recognise covers, or type it below.', true);
-      els.settings.open = true;
-      return;
-    }
-    await runSearch(lines.map((l) => l.text).join(' '), 'Read from the cover', lines);
+    if (run !== currentRun) return;
+    await findAndShow(lines, run, true);
   } catch (err) {
-    setStatus(err.message || 'Something went wrong.', true);
+    if (run === currentRun) setStatus(err.message || 'Something went wrong.', true);
   } finally {
-    setBusy(false);
+    if (run === currentRun) setBusy(false);
   }
 }
 
-async function readBarcode(canvas, dataUrl, allowLibrary) {
+async function readBarcode(canvas, dataUrl) {
   if ('BarcodeDetector' in window) {
     try {
       const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
       const found = await detector.detect(canvas);
-      if (found.length) return found[0].rawValue;
-      return null;
+      return found[0]?.rawValue || null;
     } catch { /* fall through to the library */ }
   }
-  if (!allowLibrary) return null;
   try {
-    await loadScript(ZXING_URL);
+    await loadScript('vendor/zxing.min.js');
     const result = await new ZXing.BrowserMultiFormatReader().decodeFromImageUrl(dataUrl);
     const text = result.getText();
     return /^\d{8,14}$/.test(text) ? text : null;
-  } catch {
-    return null;
-  }
-}
-
-async function lookupBarcode(barcode) {
-  const variants = [barcode];
-  if (barcode.length === 12) variants.push('0' + barcode);
-  if (barcode.length === 13 && barcode[0] === '0') variants.push(barcode.slice(1));
-  const q = `barcode:(${variants.join(' OR ')})`;
-  try {
-    const res = await fetch(`https://musicbrainz.org/ws/2/release/?fmt=json&limit=1&query=${encodeURIComponent(q)}`);
-    if (!res.ok) return null;
-    const release = (await res.json()).releases?.[0];
-    if (!release) return null;
-    const artist = (release['artist-credit'] || []).map((c) => c.name).join(' ');
-    return `${artist} ${release.title}`.trim();
   } catch {
     return null;
   }
@@ -268,296 +241,190 @@ async function askClaude(base64, key) {
   try { return JSON.parse(match[0]); } catch { return {}; }
 }
 
-// Reads the cover with a small vision model in a worker. Resolves to lines of text, each with
-// the height of its box. The model is downloaded once and then kept by the browser.
+// The on-device text reader, in a worker so the page stays responsive.
 let reader;
 let readId = 0;
-function readCoverText(canvas) {
-  return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error('The on-device text reader could not run here. Type the album below, or add a Claude API key in Settings.'));
-    const id = ++readId;
-    try {
-      reader ||= new Worker('ocr-worker.js?v=5', { type: 'module' });
-    } catch {
-      return fail();
+function startReader() {
+  if (reader) return reader;
+  reader = new Worker(`ocr-worker.js?v=${VERSION}`, { type: 'module' });
+  reader.jobs = new Map();
+  reader.onmessage = ({ data }) => {
+    if (data.type === 'progress') {
+      if (reader.jobs.size) setStatus(`Getting the text reader ready: ${Math.round(data.fraction * 100)}%…`);
+    } else if (data.type === 'reading') {
+      setStatus('Reading the cover…');
+    } else if (reader.jobs.has(data.id)) {
+      const job = reader.jobs.get(data.id);
+      reader.jobs.delete(data.id);
+      if (data.type === 'done') job.resolve(data.lines);
+      else job.reject(new Error(data.message));
     }
-    reader.onerror = () => { reader = null; fail(); };
-    reader.onmessage = ({ data }) => {
-      if (data.type === 'progress') {
-        const mb = Math.min(READER_SIZE_MB, Math.round(data.loaded / 1e6));
-        setStatus(`Downloading the text reader (one time): ${mb} of ${READER_SIZE_MB} MB…`);
-      } else if (data.type === 'reading') {
-        setStatus('Reading the text on the cover…');
-      } else if (data.id === id && data.type === 'done') {
-        resolve(data.lines.filter((l) => /\p{L}{2,}|\p{N}{2,}/u.test(l.text)).slice(0, 6));
-      } else if (data.id === id) {
-        fail();
-      }
-    };
-    canvas.toBlob((blob) => reader.postMessage({ id, blob }), 'image/jpeg', 0.9);
-  });
+  };
+  reader.onerror = () => {
+    for (const job of reader.jobs.values()) job.reject(new Error('reader stopped'));
+    reader = null;
+  };
+  return reader;
 }
 
-/* ---------- search and results ---------- */
-
-function spotifySearchUrl(query) {
-  return `https://open.spotify.com/search/${encodeURIComponent(query)}/albums`;
-}
-
-function appleSearchUrl(query) {
-  return `https://music.apple.com/${country().toLowerCase()}/search?term=${encodeURIComponent(query)}`;
-}
-
-async function searchApple(query) {
+// Resolves to the lines of text on the cover, each with its letter height and the reader's confidence.
+async function readCoverText(canvas) {
   try {
-    const url = 'https://itunes.apple.com/search?media=music&entity=album&limit=6'
-      + `&country=${country()}&term=${encodeURIComponent(query)}`;
-    return ((await jsonp(url)).results || []).map((a) => ({
-      title: a.collectionName,
-      artist: a.artistName,
-      year: (a.releaseDate || '').slice(0, 4),
-      image: (a.artworkUrl100 || '').replace('100x100', '300x300'),
-      appleUrl: a.collectionViewUrl,
-    }));
+    const worker = startReader();
+    const id = ++readId;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    const lines = new Promise((resolve, reject) => worker.jobs.set(id, { resolve, reject }));
+    worker.postMessage({ type: 'read', id, width: canvas.width, height: canvas.height, pixels: data.buffer }, [data.buffer]);
+    return await Promise.race([
+      lines,
+      sleep(90000).then(() => { throw new Error('timed out'); }),
+    ]);
   } catch {
-    return [];
+    throw new Error('The text reader could not run on this device. Type the artist and album below.');
   }
 }
 
-// Loose comparison key: lower case, no bracketed or "- EP" suffixes, letters and digits only.
-function key(text) {
-  return text.toLowerCase().replace(/\s*[([].*?[)\]]/g, '').replace(/^the\s+/, '').replace(/\s*-\s*(ep|single)$/, '').replace(/[^\p{L}\p{N}]/gu, '');
-}
+/* ---------- matching and results ---------- */
 
-function sameAlbum(a, b) {
-  return key(a.title) === key(b.title) && key(a.artist) === key(b.artist);
-}
+const spotifySearchUrl = (query) => `https://open.spotify.com/search/${encodeURIComponent(query)}/albums`;
+const appleSearchUrl = (query) => `https://music.apple.com/${country().toLowerCase()}/search?term=${encodeURIComponent(query)}`;
 
-// With Spotify connected its results lead, each with an exact link, and Apple's matches are
-// folded in. Otherwise the list is Apple's alone.
-async function searchAlbums(query) {
-  const [apple, spotify] = await Promise.all([searchApple(query), searchSpotify(query)]);
-  const albums = spotify.map((s) => ({ ...s, appleUrl: apple.find((a) => sameAlbum(a, s))?.appleUrl }));
-  for (const a of apple) {
-    if (!spotify.some((s) => sameAlbum(a, s))) albums.push(a);
-  }
-  return albums.slice(0, 8);
-}
-
-// `lines` is text read off a cover. Small print (stickers, catalogue numbers) is rarely the
-// artist or title, so while nothing matches, drop the smallest line and search again.
-async function runSearch(query, source, lines = null) {
-  const run = ++searchRun;
-  els.query.value = query;
-  setStatus(`${source ? source + ': ' : ''}searching for “${query}”…`);
-
-  let albums = await searchAlbums(query);
-  if (lines) {
-    const left = [...lines];
-    while (!albums.length && left.length > 1 && run === searchRun) {
-      left.splice(left.indexOf(left.reduce((a, b) => (b.height < a.height ? b : a))), 1);
-      const shorter = left.map((l) => l.text).join(' ');
-      albums = await searchAlbums(shorter);
-      if (albums.length) {
-        query = shorter;
-        els.query.value = query;
-      }
-    }
-  }
-  if (run !== searchRun) return;
-
-  // Always offer a direct search for what was read or typed: the catalogues have gaps,
-  // and a search on the service itself usually puts the album first.
-  const direct = document.createElement('div');
-  direct.className = 'direct';
-  const label = document.createElement('p');
-  label.textContent = `Search for “${query}” on:`;
-  const links = document.createElement('div');
-  links.className = 'links';
-  links.append(
-    link('Spotify', spotifySearchUrl(query), 'spotify'),
-    link('Apple Music', appleSearchUrl(query), 'apple'),
-  );
-  direct.append(label, links);
-  els.results.replaceChildren(direct);
-
-  if (!albums.length) {
-    setStatus(lines
-      ? `Read “${query}” off the cover but found no album match. Fix the text below, or use the search buttons.`
-      : `No album match for “${query}”. Edit the text and search again, or use the search buttons.`, true);
+// `rawLines` is what was read off the cover (or typed). Finds the albums it could be and shows them.
+async function findAndShow(rawLines, run, fromPhoto) {
+  const lines = usefulLines(rawLines);
+  if (!lines.length) {
+    setStatus('No name could be read on that cover. Try the barcode on the back, or type the artist and album below.', true);
     return;
   }
+  const text = lines.map((l) => l.text).join(' ');
+  if (fromPhoto) els.query.value = text;
+  setStatus(`${fromPhoto ? `Read “${text}”. ` : ''}Finding the album…`);
 
-  setStatus(`${source ? source + ': ' : ''}“${query}”. Not right? Edit the text and search again.`);
-  const heading = document.createElement('h2');
-  heading.textContent = 'Albums found';
-  els.results.append(heading, ...albums.map(albumCard));
+  const [found, fromSpotify] = await Promise.all([
+    findCandidates(getJson, lines),
+    spotify.searchSpotify(text.split(' ').slice(0, 8).join(' '), country()),
+  ]);
+  if (run !== currentRun) return;
+
+  const all = rankAlbums([...fromSpotify, ...found], lines);
+  const floor = Math.max(0.2, (all[0]?.match.score || 0) * 0.35); // drop long shots next to a strong match
+  const ranked = all.filter((a) => a.match.score >= floor).slice(0, 5);
+  const sureness = verdict(ranked);
+  if (!ranked.length) {
+    setStatus(`${fromPhoto ? `Read “${text}” but found` : 'Found'} no album to match. Fix the text below and search again.`, true);
+    showSearchLinks(text);
+  } else if (sureness === 'unsure') {
+    setStatus(`${fromPhoto ? `Read “${text}”. ` : ''}Not sure which album this is. Tap the right one.`);
+    showChoices(ranked, 'Which one is it?');
+  } else {
+    setStatus(sureness === 'sure' ? 'Found it.' : 'This looks like the one.');
+    showAlbum(ranked[0], ranked.slice(1));
+  }
 }
 
 function link(text, href, cls) {
-  const a = document.createElement('a');
-  a.className = `button ${cls}`;
-  a.textContent = text;
+  const a = el('a', `button ${cls}`, text);
   a.href = href;
   a.target = '_blank';
   a.rel = 'noopener';
   return a;
 }
 
-function albumCard(album) {
-  const el = document.createElement('article');
-  el.className = 'album';
-
-  const img = document.createElement('img');
-  img.src = album.image;
+function cover(album) {
+  const img = el('img');
   img.alt = '';
   img.loading = 'lazy';
-
-  const body = document.createElement('div');
-  const title = document.createElement('h3');
-  title.textContent = album.title;
-  const meta = document.createElement('p');
-  meta.textContent = [album.artist, album.year].filter(Boolean).join(' · ');
-
-  // An exact album link where one is known, otherwise a search on that service.
-  const name = `${album.artist} ${album.title}`.replace(/\s*[([].*?[)\]]/g, '');
-  const links = document.createElement('div');
-  links.className = 'links';
-  links.append(
-    album.spotifyUrl
-      ? link('Open in Spotify', album.spotifyUrl, 'spotify')
-      : link('Search Spotify', spotifySearchUrl(name), 'spotify'),
-    album.appleUrl
-      ? link('Open in Apple Music', album.appleUrl, 'apple')
-      : link('Search Apple Music', appleSearchUrl(name), 'apple'),
-  );
-
-  body.append(title, meta, links);
-  el.append(img, body);
-  return el;
+  img.onerror = () => { img.removeAttribute('src'); };
+  if (album.image) img.src = album.image;
+  return img;
 }
 
-/* ---------- Spotify (optional sign-in, for exact album links) ---------- */
+const describe = (album) => [album.artist, album.year].filter(Boolean).join(' · ');
 
-const SPOTIFY_ACCOUNTS = 'https://accounts.spotify.com';
+// The answer: one album with its two buttons, and the runners-up underneath.
+function showAlbum(album, others) {
+  const name = `${album.artist} ${plainTitle(album.title)}`;
+  const spotifyBtn = link('Open in Spotify', album.spotifyUrl || spotifySearchUrl(name), 'spotify');
+  const appleBtn = link('Open in Apple Music', album.appleUrl || appleSearchUrl(name), 'apple');
 
-function redirectUri() {
-  return location.origin + location.pathname;
+  const body = el('div');
+  body.append(el('h2', '', album.title), el('p', '', describe(album)));
+  const hero = el('article', 'hero');
+  const top = el('div', 'hero-top');
+  top.append(cover(album), body);
+  const links = el('div', 'links');
+  links.append(spotifyBtn, appleBtn);
+  hero.append(top, links);
+
+  els.results.replaceChildren(hero);
+  if (others.length) showChoices(others, 'Not the right one?', [album, ...others], true);
+  exactLinks(album, spotifyBtn, appleBtn);
 }
 
-function base64Url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-async function spotifyConnect() {
-  const clientId = els.spotifyId.value.trim() || store.get('spotifyClientId');
-  if (!clientId) {
-    els.spotifyState.textContent = 'Paste your Spotify client ID first.';
-    return;
-  }
-  store.set('spotifyClientId', clientId);
-  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)));
-  const state = base64Url(crypto.getRandomValues(new Uint8Array(12)));
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  store.set('spotifyVerifier', verifier);
-  store.set('spotifyState', state);
-  location.assign(`${SPOTIFY_ACCOUNTS}/authorize?` + new URLSearchParams({
-    client_id: clientId,
-    response_type: 'code',
-    redirect_uri: redirectUri(),
-    code_challenge_method: 'S256',
-    code_challenge: base64Url(new Uint8Array(digest)),
-    state,
-  }));
-}
-
-async function spotifyTokenRequest(fields) {
-  const res = await fetch(`${SPOTIFY_ACCOUNTS}/api/token`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: store.get('spotifyClientId'), ...fields }),
-  });
-  if (!res.ok) throw new Error('Spotify sign-in failed');
-  const body = await res.json();
-  const previous = JSON.parse(store.get('spotifyToken') || '{}');
-  store.set('spotifyToken', JSON.stringify({
-    access: body.access_token,
-    refresh: body.refresh_token || previous.refresh,
-    expires: Date.now() + body.expires_in * 1000,
-  }));
-  return body.access_token;
-}
-
-// Runs on page load: completes the sign-in when Spotify has sent the browser back here.
-async function spotifyFinishLogin() {
-  const params = new URLSearchParams(location.search);
-  if (!params.has('code') && !params.has('error')) return;
-  history.replaceState(null, '', redirectUri());
-  const verifier = store.get('spotifyVerifier');
-  const stateOk = params.get('state') === store.get('spotifyState');
-  store.set('spotifyVerifier', '');
-  store.set('spotifyState', '');
-  try {
-    if (!params.has('code') || !stateOk || !verifier) throw new Error('cancelled');
-    await spotifyTokenRequest({
-      grant_type: 'authorization_code',
-      code: params.get('code'),
-      redirect_uri: redirectUri(),
-      code_verifier: verifier,
+// A list of albums to tap. Tapping one makes it the answer.
+function showChoices(albums, heading, all = albums, keep = false) {
+  const list = el('div', 'choices');
+  list.append(el('h3', '', heading));
+  for (const album of albums) {
+    const row = el('button', 'choice');
+    row.type = 'button';
+    const text = el('span');
+    text.append(el('strong', '', album.title), el('small', '', describe(album)));
+    row.append(cover(album), text);
+    row.addEventListener('click', () => {
+      setStatus('');
+      showAlbum(album, all.filter((a) => a !== album));
+      els.results.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    setStatus('Spotify connected. Results now link straight to the album.');
-  } catch {
-    setStatus('Spotify sign-in did not complete. Check the client ID and redirect address in Settings.', true);
-    els.settings.open = true;
+    list.append(row);
+  }
+  if (keep) els.results.append(list);
+  else els.results.replaceChildren(list);
+}
+
+function showSearchLinks(text) {
+  const links = el('div', 'links');
+  links.append(link('Search Spotify', spotifySearchUrl(text), 'spotify'), link('Search Apple Music', appleSearchUrl(text), 'apple'));
+  els.results.replaceChildren(links);
+}
+
+// The buttons work at once as searches; swap in the album's exact address when a catalogue knows it.
+function exactLinks(album, spotifyBtn, appleBtn) {
+  if (!album.appleUrl) {
+    appleLink(getJson, album, country()).then((found) => {
+      if (!found) return;
+      album.appleUrl = found.appleUrl;
+      appleBtn.href = found.appleUrl;
+    }).catch(() => {});
+  }
+  if (!album.spotifyUrl) {
+    streamingLinks(getJson, album).then((found) => {
+      if (found.spotifyUrl) {
+        album.spotifyUrl = found.spotifyUrl;
+        spotifyBtn.href = found.spotifyUrl;
+      }
+      if (found.appleUrl && !album.appleUrl) {
+        album.appleUrl = found.appleUrl;
+        appleBtn.href = found.appleUrl;
+      }
+    }).catch(() => {});
   }
 }
 
-async function spotifyAccessToken() {
-  const token = JSON.parse(store.get('spotifyToken') || 'null');
-  if (!token) return null;
-  if (Date.now() < token.expires - 60000) return token.access;
+async function typedSearch(event) {
+  event.preventDefault();
+  const query = els.query.value.trim();
+  if (!query) return;
+  const run = ++currentRun;
+  els.results.replaceChildren();
+  setBusy(true);
   try {
-    return await spotifyTokenRequest({ grant_type: 'refresh_token', refresh_token: token.refresh });
-  } catch {
-    store.set('spotifyToken', '');
-    showSpotifyState();
-    return null;
+    await findAndShow([{ text: query }], run, false);
+  } catch (err) {
+    if (run === currentRun) setStatus(err.message || 'Something went wrong.', true);
+  } finally {
+    if (run === currentRun) setBusy(false);
   }
-}
-
-async function searchSpotify(query) {
-  try {
-    const token = await spotifyAccessToken();
-    if (!token) return [];
-    const res = await fetch('https://api.spotify.com/v1/search?' + new URLSearchParams({
-      q: query, type: 'album', limit: 5, market: country(),
-    }), { headers: { authorization: `Bearer ${token}` } });
-    if (res.status === 401) {
-      store.set('spotifyToken', '');
-      showSpotifyState();
-    }
-    if (!res.ok) return [];
-    return ((await res.json()).albums?.items || []).filter(Boolean).map((a) => ({
-      title: a.name,
-      artist: (a.artists || []).map((x) => x.name).join(', '),
-      year: (a.release_date || '').slice(0, 4),
-      image: a.images?.[1]?.url || a.images?.[0]?.url || '',
-      spotifyUrl: a.external_urls?.spotify,
-    }));
-  } catch {
-    return [];
-  }
-}
-
-function showSpotifyState() {
-  const connected = Boolean(store.get('spotifyToken'));
-  els.spotifyId.value = store.get('spotifyClientId');
-  els.spotifyState.textContent = connected
-    ? 'Connected. Results link straight to the album on Spotify.'
-    : 'Not connected. Spotify buttons open a Spotify search.';
-  els.spotifyConnect.textContent = connected ? 'Reconnect' : 'Connect';
-  els.spotifyDisconnect.hidden = !connected;
-  els.redirectUri.textContent = redirectUri();
 }
 
 /* ---------- settings ---------- */
@@ -565,17 +432,25 @@ function showSpotifyState() {
 function showKeyState() {
   const key = store.get('claudeKey');
   els.keyState.textContent = key
-    ? `Key saved (ends …${key.slice(-4)}). Cover recognition is on.`
-    : 'No key saved. Using barcode and cover text only.';
-  els.keyHint.hidden = Boolean(key);
+    ? `Key saved (ends …${key.slice(-4)}). Photos are sent to Claude to recognise the cover.`
+    : 'No key saved. The name is read off the cover on this device.';
   els.apiKey.value = '';
   els.apiKey.placeholder = key ? 'Paste a new key to replace, or leave empty and Save to remove' : 'sk-ant-…';
 }
 
+function showSpotifyState() {
+  const connected = spotify.isConnected();
+  els.spotifyId.value = spotify.clientId();
+  els.spotifyState.textContent = connected
+    ? 'Connected. Albums are also looked up on Spotify itself.'
+    : 'Not connected.';
+  els.spotifyConnect.textContent = connected ? 'Reconnect' : 'Connect';
+  els.spotifyDisconnect.hidden = !connected;
+  els.redirectUri.textContent = spotify.redirectUri();
+}
+
 function initCountry() {
-  for (const [code, name] of Object.entries(COUNTRIES)) {
-    els.country.append(new Option(name, code));
-  }
+  for (const [code, name] of Object.entries(COUNTRIES)) els.country.append(new Option(name, code));
   const guess = (navigator.language || '').split('-')[1]?.toUpperCase();
   els.country.value = store.get('country') || (COUNTRIES[guess] ? guess : 'GB');
   els.country.addEventListener('change', () => store.set('country', els.country.value));
@@ -583,29 +458,36 @@ function initCountry() {
 
 /* ---------- wiring ---------- */
 
-els.cameraBtn.addEventListener('click', startCamera);
-els.shutterBtn.addEventListener('click', takePhoto);
-els.fileInput.addEventListener('change', fileChosen);
-els.form.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const query = els.query.value.trim();
-  if (query) runSearch(query, '');
-});
+els.cameraInput.addEventListener('change', photoChosen);
+els.fileInput.addEventListener('change', photoChosen);
+els.form.addEventListener('submit', typedSearch);
 els.saveKey.addEventListener('click', () => {
   store.set('claudeKey', els.apiKey.value.trim());
   showKeyState();
 });
-
-if (!navigator.mediaDevices?.getUserMedia) els.cameraBtn.hidden = true;
-els.keyHint.querySelector('button').addEventListener('click', () => {
-  els.settings.open = true;
-  els.apiKey.focus();
+els.spotifyConnect.addEventListener('click', () => {
+  const id = els.spotifyId.value.trim();
+  if (id) spotify.connect(id);
+  else els.spotifyState.textContent = 'Paste your Spotify client ID first.';
 });
-els.spotifyConnect.addEventListener('click', spotifyConnect);
 els.spotifyDisconnect.addEventListener('click', () => {
-  store.set('spotifyToken', '');
+  spotify.disconnect();
   showSpotifyState();
 });
+
+els.version.textContent = `Version ${VERSION}`;
 initCountry();
 showKeyState();
-spotifyFinishLogin().then(showSpotifyState);
+spotify.finishLogin().then((outcome) => {
+  if (outcome === 'connected') setStatus('Spotify connected.');
+  if (outcome === 'failed') {
+    setStatus('Spotify sign-in did not complete. Check the client ID and redirect address in Settings.', true);
+    els.settings.open = true;
+  }
+  showSpotifyState();
+});
+
+// Fetch the text reader now, so the first photo does not wait for it.
+if (!store.get('claudeKey')) {
+  try { startReader().postMessage({ type: 'warm' }); } catch { /* reported when a photo is read */ }
+}

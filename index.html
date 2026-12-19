@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14110f">
   <title>Find My Music</title>
-  <meta name="description" content="Point your camera at a CD or vinyl record and open it on Spotify or Apple Music.">
+  <meta name="description" content="Photograph a CD or vinyl record and open it on Spotify or Apple Music.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2314110f'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23554' stroke-width='1'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23e8a33d'/%3E%3Ccircle cx='16' cy='16' r='1.2' fill='%2314110f'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <main>
@@ -15,83 +15,76 @@
       <div class="disc" aria-hidden="true"></div>
       <div>
         <h1>Find My Music</h1>
-        <p class="tagline">Snap a CD or record. Play it on Spotify or Apple Music.</p>
+        <p class="tagline">Photograph a CD or record. Play it on Spotify or Apple Music.</p>
       </div>
     </header>
 
     <section class="capture" aria-label="Take or choose a photo">
-      <div class="stage" id="stage">
-        <video id="video" playsinline muted hidden></video>
+      <div class="stage">
         <img id="preview" alt="Your photo" hidden>
-        <p id="stageHint" class="stage-hint">Front cover, back cover or barcode: any of them works.</p>
+        <p id="stageHint" class="stage-hint">Photograph the front cover so the artist and title are readable, or the barcode on the back.</p>
       </div>
 
       <div class="actions">
-        <button id="cameraBtn" class="primary" type="button">Use camera</button>
-        <button id="shutterBtn" class="primary" type="button" hidden>Take photo</button>
+        <label class="button primary" for="cameraInput">Take photo</label>
+        <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
         <label class="button" for="fileInput">Choose photo</label>
         <input id="fileInput" type="file" accept="image/*" hidden>
       </div>
 
-      <p id="keyHint" class="key-hint" hidden>
-        The app reads the name printed on the cover, on your device. The first photo downloads a 275 MB reader, once.
-        For covers with no text,
-        <button type="button" class="linkish">add a Claude API key</button>.
-      </p>
-
       <p id="status" class="status" role="status" aria-live="polite"></p>
     </section>
 
+    <section id="results" class="results" aria-live="polite"></section>
+
     <form id="searchForm" class="search" role="search">
-      <label for="query">Or type the artist and album</label>
+      <label for="query">Wrong, or nothing found? Type the artist and album</label>
       <div class="search-row">
         <input id="query" type="search" placeholder="e.g. Fleetwood Mac Rumours" autocomplete="off" enterkeyhint="search">
         <button type="submit">Search</button>
       </div>
     </form>
 
-    <section id="results" class="results" aria-live="polite"></section>
-
     <details class="settings" id="settings">
       <summary>Settings</summary>
 
       <div class="field">
-        <label for="apiKey">Claude API key <span class="muted">(optional, for recognising covers)</span></label>
-        <div class="search-row">
-          <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
-          <button id="saveKey" type="button">Save</button>
-        </div>
-        <p class="muted" id="keyState"></p>
-        <p class="muted">
-          With a key, your photo is sent to Anthropic's Claude to recognise the cover, even with no text on it.
-          Without one, the app scans barcodes and reads the text on the cover with a small model that runs on your device (a one-time 275 MB download).
-          The key is stored only in this browser and sent only to Anthropic.
-          Get one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.
-        </p>
+        <label for="country">Store country</label>
+        <select id="country"></select>
       </div>
 
       <div class="field">
-        <label for="spotifyId">Spotify client ID <span class="muted">(optional, for exact album links)</span></label>
+        <label for="spotifyId">Spotify client ID <span class="muted">(optional)</span></label>
         <div class="search-row">
           <input id="spotifyId" type="text" placeholder="32-character client ID" autocomplete="off" spellcheck="false">
           <button id="spotifyConnect" type="button">Connect</button>
         </div>
         <p class="muted"><span id="spotifyState"></span> <button id="spotifyDisconnect" type="button" class="linkish" hidden>Disconnect</button></p>
         <p class="muted">
-          Create an app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>,
-          choose "Web API", and add this exact redirect URI: <code id="redirectUri"></code>.
-          Paste the app's client ID here and tap Connect to sign in. Nothing leaves this browser except the sign-in with Spotify.
+          The Spotify button already opens the exact album when its address is on record, and a Spotify search otherwise.
+          Connecting your own Spotify app makes it exact for nearly every album: create an app at
+          <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>,
+          choose "Web API", add this redirect URI: <code id="redirectUri"></code>, then paste its client ID here.
         </p>
       </div>
 
       <div class="field">
-        <label for="country">Store country</label>
-        <select id="country"></select>
+        <label for="apiKey">Claude API key <span class="muted">(optional)</span></label>
+        <div class="search-row">
+          <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
+          <button id="saveKey" type="button">Save</button>
+        </div>
+        <p class="muted" id="keyState"></p>
+        <p class="muted">
+          For covers with no name printed on them. With a key, the photo is sent to Anthropic's Claude to recognise the artwork.
+          The key is stored only in this browser. Get one at
+          <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.
+        </p>
       </div>
     </details>
-    <p class="muted version">Version 5</p>
+    <p class="muted version" id="version"></p>
   </main>
 
-  <script src="app.js?v=5" defer></script>
+  <script type="module" src="app.js?v=6"></script>
 </body>
 </html>
