@@ -6,10 +6,10 @@ A static site with no build step, served by GitHub Pages.
 
 ## How it identifies an album
 
-1. **Barcode**: if one is in the photo it is read on the device and looked up in MusicBrainz and Deezer. This is the surest route, and the one to use for covers with no text on the front.
-2. **Cover text**: a small text reader (PP-OCRv5 mobile, about 21 MB, bundled with the site and run in the browser) reads the lettering on the cover. Nothing is uploaded.
-3. **Matching**: the text is searched in Deezer's catalogue (and MusicBrainz when it answers). When an artist's name is recognised, all of that artist's albums are considered too. Each candidate is scored on how well its artist and title explain the text that was read, allowing for misread letters. A confident match is shown as the answer; otherwise the closest few are listed to tap.
-4. **Cover recognition** (optional): with a Claude API key saved in Settings, the photo is sent to Anthropic's Claude instead of the text reader, which also recognises covers with no text. The key stays in your browser's local storage.
+1. **Barcode**: if one is in the photo it is read on the device and looked up in MusicBrainz and Deezer.
+2. **Picture recognition** (the main route): with an Anthropic API key saved, the photo is sent to Claude Haiku, which recognises the cover itself, with or without text. The app asks for the key on first open; it stays in your browser's local storage and photos go only to Anthropic.
+3. **Cover text** (fallback, no key needed): a small text reader (PP-OCRv5 mobile, about 21 MB, bundled with the site and run in the browser) reads the lettering on the cover. It is also used when Claude cannot be reached or does not recognise the cover.
+4. **Matching**: the artist and title (or the text read) are searched in Deezer's catalogue (and MusicBrainz when it answers). When an artist's name is recognised, all of that artist's albums are considered too. A confident match is shown as the answer; otherwise the closest few are listed to tap.
 
 The Apple Music button opens the album itself when Apple's search finds it. The Spotify button opens the album itself when MusicBrainz knows its Spotify address, or when Spotify is connected in Settings (create an app at developer.spotify.com/dashboard, add the site address as its redirect URI, paste the client ID); otherwise it opens a Spotify album search.
 
@@ -17,11 +17,12 @@ The Apple Music button opens the album itself when Apple's search finds it. The 
 
 Measured on 96 covers across genres and decades, each turned into a simulated shelf photo (tilted, slightly blurred, dimmed), plus three real phone photos:
 
-- 57 identified correctly as the first answer, 63 with the right album in the list offered.
-- 16 covers have no readable text on the front (Abbey Road, Unknown Pleasures and the like); these need the barcode or the Claude option.
-- When the app says "Found it", it was right 49 times out of 51.
+| | Text reader | Claude Haiku |
+|---|---|---|
+| Right first time | 57 of 96 | 92 of 96 |
+| Covers with no readable text (16) | 0 | 14 |
 
-Hand-drawn and heavily stylised lettering is the main cause of the remaining misses.
+The Haiku figure comes from showing the same photos to the model outside the app; the app's own request path was tested only against a stand-in for Anthropic's service. The covers are well-known albums, so obscure releases will do worse.
 
 ## Third-party code and models
 

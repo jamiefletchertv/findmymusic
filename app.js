@@ -2,7 +2,7 @@ import { plainTitle, rankAlbums, usefulLines, verdict } from './match.js';
 import { appleLink, findCandidates, lookupBarcode, streamingLinks } from './catalog.js';
 import * as spotify from './spotify.js';
 
-const VERSION = 6;
+const VERSION = 7;
 const CLAUDE_MODEL = 'claude-haiku-5-5';
 const MAX_IMAGE_SIDE = 1600;
 
@@ -18,6 +18,7 @@ const els = {
   status: $('status'), form: $('searchForm'), query: $('query'), results: $('results'),
   apiKey: $('apiKey'), saveKey: $('saveKey'), keyState: $('keyState'), country: $('country'),
   settings: $('settings'), version: $('version'),
+  setup: $('setup'), setupKey: $('setupKey'), setupSave: $('setupSave'), setupSkip: $('setupSkip'), setupState: $('setupState'),
   spotifyId: $('spotifyId'), spotifyConnect: $('spotifyConnect'), spotifyDisconnect: $('spotifyDisconnect'),
   spotifyState: $('spotifyState'), redirectUri: $('redirectUri'),
 };
@@ -159,16 +160,25 @@ async function identify(canvas) {
       }
     }
 
-    let lines;
+    let lines = [];
+    let note = '';
     if (key) {
       setStatus('Asking Claude to recognise the cover…');
-      const guess = await askClaude(dataUrl.split(',')[1], key);
-      lines = [guess.artist, guess.album].filter(Boolean).map((text) => ({ text }));
-    } else {
-      lines = await reading;
+      try {
+        const guess = await askClaude(dataUrl.split(',')[1], key);
+        lines = [guess.artist, guess.album].filter(Boolean).map((text) => ({ text }));
+        if (!lines.length) note = 'Claude did not recognise this cover, so the text on it was read instead.';
+      } catch (err) {
+        note = `${err.message} The text on the cover was read instead.`;
+      }
+      if (run !== currentRun) return;
+      if (!lines.length) setStatus('Reading the text on the cover…');
     }
+    // No key, or Claude could not help: read the text on the cover.
+    if (!lines.length) lines = await (reading || readCoverText(canvas));
     if (run !== currentRun) return;
     await findAndShow(lines, run, true);
+    if (note && run === currentRun) setStatus(`${note} ${els.status.textContent}`, els.status.classList.contains('error'));
   } catch (err) {
     if (run === currentRun) setStatus(err.message || 'Something went wrong.', true);
   } finally {
@@ -226,12 +236,12 @@ async function askClaude(base64, key) {
       }),
     });
   } catch {
-    throw new Error('Could not reach Claude. Check your connection.');
+    throw new Error('Could not reach Claude.');
   }
 
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) throw new Error('Claude rejected the API key. Check it in Settings.');
-  if (res.status === 429) throw new Error('Claude is rate limiting this key. Try again in a moment.');
+  if (res.status === 401) throw new Error('Claude rejected the API key; check it in Settings.');
+  if (res.status === 429) throw new Error('Claude is rate limiting this key.');
   if (!res.ok) throw new Error(body.error?.message || `Claude returned an error (${res.status}).`);
   if (body.stop_reason === 'refusal') throw new Error('Claude declined to look at that photo.');
 
@@ -436,6 +446,14 @@ function showKeyState() {
     : 'No key saved. The name is read off the cover on this device.';
   els.apiKey.value = '';
   els.apiKey.placeholder = key ? 'Paste a new key to replace, or leave empty and Save to remove' : 'sk-ant-…';
+  els.setup.hidden = Boolean(key || store.get('skipKey'));
+  els.hint.textContent = key
+    ? 'Photograph the front cover, or the barcode on the back.'
+    : 'Photograph the front cover so the artist and title are readable, or the barcode on the back.';
+}
+
+function warmReader() {
+  try { startReader().postMessage({ type: 'warm' }); } catch { /* reported when a photo is read */ }
 }
 
 function showSpotifyState() {
@@ -465,6 +483,22 @@ els.saveKey.addEventListener('click', () => {
   store.set('claudeKey', els.apiKey.value.trim());
   showKeyState();
 });
+els.setupSave.addEventListener('click', () => {
+  const key = els.setupKey.value.trim();
+  if (!key.startsWith('sk-ant-')) {
+    els.setupState.textContent = 'That does not look like an Anthropic key: they start with "sk-ant-".';
+    return;
+  }
+  store.set('claudeKey', key);
+  els.setupKey.value = '';
+  showKeyState();
+  setStatus('Picture recognition is on. Take a photo of a cover.');
+});
+els.setupSkip.addEventListener('click', () => {
+  store.set('skipKey', '1');
+  showKeyState();
+  warmReader();
+});
 els.spotifyConnect.addEventListener('click', () => {
   const id = els.spotifyId.value.trim();
   if (id) spotify.connect(id);
@@ -487,7 +521,5 @@ spotify.finishLogin().then((outcome) => {
   showSpotifyState();
 });
 
-// Fetch the text reader now, so the first photo does not wait for it.
-if (!store.get('claudeKey')) {
-  try { startReader().postMessage({ type: 'warm' }); } catch { /* reported when a photo is read */ }
-}
+// Fetch the text reader now when it is the chosen route, so the first photo does not wait for it.
+if (!store.get('claudeKey') && store.get('skipKey')) warmReader();
